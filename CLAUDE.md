@@ -9,6 +9,7 @@ Trunk (Opus review, `/code-review` high plus `security-review`):
 - `.github/workflows/selftest.yml`: proves the gates before callers adopt a new SHA.
 - `templates/gates-caller.yml`: copied into every repo; sets triggers and permissions.
 - `scripts/rollout.sh`: opens PRs across many repos.
+- `scripts/finish.sh`: merges gate PRs and sets branch protection; a bug can merge unchecked code or weaken protection.
 
 Leaf: `README.md`, `LICENSE`, `CLAUDE.md`.
 

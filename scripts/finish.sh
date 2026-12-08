@@ -6,7 +6,8 @@ set -uo pipefail
 owner=harryc295
 for repo in "$@"; do
   R="$owner/$repo"
-  pr=$(gh pr list -R "$R" --head ci/gates --state open --json number --jq '.[0].number')
+  # Same-repo PRs only: a fork can open a PR from its own branch named ci/gates.
+  pr=$(gh pr list -R "$R" --head ci/gates --state open --json number,isCrossRepository --jq '[.[]|select(.isCrossRepository|not)][0].number // empty')
   [ -z "$pr" ] && { echo "$repo: no open PR"; continue; }
   if ! caller=$(gh api "repos/$R/contents/.github/workflows/gates.yml?ref=ci/gates" --jq .content | base64 -d); then
     echo "$repo: NOT MERGED could not read the caller on ci/gates pr=$pr"; continue

@@ -1,0 +1,143 @@
+# Shared quality and security gates. Repos call this with a small workflow (see README).
+# Blocking: secret scan and dependency audit. Quality checks warn unless strict is true.
+name: gates
+
+on:
+  workflow_call:
+    inputs:
+      strict:
+        description: "Make lint, format, type and test failures block the merge."
+        type: boolean
+        default: false
+      python-version:
+        type: string
+        default: "3.12"
+      node-version:
+        type: string
+        default: "22"
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  OSV_VERSION: "2.7.1"
+  OSV_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+
+jobs:
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum verified)
+        run: |
+          curl -sSfL -o gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gl.tgz" | sha256sum -c -
+          tar -xzf gl.tgz gitleaks && rm gl.tgz
+      - name: Scan new commits for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            range="${BASE_SHA}..HEAD"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE" 2>/dev/null; then
+            range="${BEFORE}..HEAD"
+          else
+            range="HEAD"
+          fi
+          echo "Scanning $range"
+          ./gitleaks git --no-banner --redact --log-opts="$range" .
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (checksum verified)
+        run: |
+          curl -sSfL -o osv-scanner "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  osv-scanner" | sha256sum -c -
+          chmod +x osv-scanner
+      - name: Scan dependencies for known vulnerabilities
+        run: |
+          set +e
+          ./osv-scanner scan source --recursive .
+          code=$?
+          # 128 = no lockfiles or manifests found: nothing to audit.
+          if [ "$code" -eq 128 ]; then echo "No dependency files found."; exit 0; fi
+          exit "$code"
+
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ !inputs.strict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect stacks
+        id: detect
+        run: |
+          has() { [ -n "$(git ls-files "$@" | head -1)" ] && echo true || echo false; }
+          echo "python=$(has '*.py')" >> "$GITHUB_OUTPUT"
+          echo "node=$( [ -f package.json ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+          echo "rust=$( [ -f Cargo.toml ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+
+      - if: steps.detect.outputs.python == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Python checks
+        if: steps.detect.outputs.python == 'true'
+        run: |
+          python -m pip install -q ruff==0.17.6 mypy==2.4.1 pytest==9.2.0
+          if [ -f pyproject.toml ] && grep -qE '^\[(project|tool\.poetry)\]' pyproject.toml; then python -m pip install -q -e . || true; fi
+          if [ -f requirements.txt ]; then python -m pip install -q -r requirements.txt || true; fi
+          if [ -f requirements-dev.txt ]; then python -m pip install -q -r requirements-dev.txt || true; fi
+          fail=0
+          ruff check . || fail=1
+          ruff format --check . || fail=1
+          if [ -f mypy.ini ] || grep -qs '^\[tool\.mypy\]' pyproject.toml; then mypy . || fail=1; else echo "::notice::No mypy config; type check skipped."; fi
+          if [ -n "$(git ls-files '*test_*.py' '*_test.py')" ]; then
+            pytest -q; code=$?
+            # 5 = no tests collected.
+            if [ "$code" -ne 0 ] && [ "$code" -ne 5 ]; then fail=1; fi
+          else echo "::warning::No Python tests found."; fi
+          exit $fail
+
+      - if: steps.detect.outputs.node == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Node checks
+        if: steps.detect.outputs.node == 'true'
+        run: |
+          if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts; fi
+          fail=0
+          for s in lint typecheck test; do
+            if node -e "process.exit(require('./package.json').scripts?.['$s'] ? 0 : 1)"; then
+              npm run "$s" || fail=1
+            else echo "::notice::No npm '$s' script."; fi
+          done
+          exit $fail
+
+      - name: Rust checks
+        if: steps.detect.outputs.rust == 'true'
+        run: |
+          fail=0
+          cargo fmt --all -- --check || fail=1
+          cargo clippy --all-targets -- -D warnings || fail=1
+          cargo test || fail=1
+          exit $fail

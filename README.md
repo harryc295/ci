@@ -10,7 +10,7 @@ Shared CI gates for my repos. One reusable GitHub Actions workflow runs the same
 | `audit` | osv-scanner, on every lockfile and manifest it finds | Yes |
 | `quality` | Python: ruff, ruff format, mypy (if configured), pytest. Node: the `lint`, `typecheck` and `test` scripts. Rust: cargo fmt, clippy `-D warnings`, cargo test. | Only with `strict: true` |
 
-The quality job only warns at first, so you can add the gates to an older repo before it is clean. Set `strict: true` once it passes.
+New repos start strict: the caller template sets `strict: true`, so quality failures block the merge from the first PR. Older repos that were gated before 8 Dec 2026 keep `strict` off; they warn only and are not being cleaned up.
 
 ## Use it
 
@@ -27,9 +27,11 @@ permissions:
 jobs:
   gates:
     uses: harryc295/ci/.github/workflows/gates.yml@<commit-sha>
+    with:
+      strict: true
 ```
 
-Then make `gates / secrets` and `gates / audit` required status checks on the default branch.
+Then make `gates / secrets`, `gates / audit` and `gates / quality` required status checks on the default branch.
 
 ## Supply-chain choices
 

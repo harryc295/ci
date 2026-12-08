@@ -16,5 +16,5 @@ concurrency:
 jobs:
   gates:
     uses: harryc295/ci/.github/workflows/gates.yml@__SHA__
-    # with:
-    #   strict: true   # turn on once lint, format, types and tests are clean
+    with:
+      strict: true   # lint, format, type and test failures block the merge

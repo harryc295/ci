@@ -21,7 +21,7 @@ for repo in "$@"; do
     --body "Adds the shared gates from harryc295/ci, pinned to ${sha:0:7}.
 
 - secrets (gitleaks) and audit (osv-scanner) block the merge.
-- quality (lint, format, types, tests) warns only for now.
+- quality (lint, format, types, tests) also blocks the merge (strict: true).
 
 Risk: CI only, no code change. Rollback: delete .github/workflows/gates.yml.")
   echo "$repo: $url"

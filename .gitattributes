@@ -1,0 +1,2 @@
+# Scripts run under bash: keep LF even where core.autocrlf is on (Git for Windows default).
+*.sh text eol=lf

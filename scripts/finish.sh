@@ -9,14 +9,20 @@ for repo in "$@"; do
   # Same-repo PRs only: a fork can open a PR from its own branch named ci/gates.
   pr=$(gh pr list -R "$R" --head ci/gates --state open --json number,isCrossRepository --jq '[.[]|select(.isCrossRepository|not)][0].number // empty')
   [ -z "$pr" ] && { echo "$repo: no open PR"; continue; }
-  if ! caller=$(gh api "repos/$R/contents/.github/workflows/gates.yml?ref=ci/gates" --jq .content | base64 -d); then
+  # Pin one head commit: the caller is read at it, and the merge only goes ahead if the PR is still on it.
+  head=$(gh pr view "$pr" -R "$R" --json headRefOid --jq .headRefOid)
+  if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
+    || ! caller=$(gh api "repos/$R/contents/.github/workflows/gates.yml?ref=$head" --jq .content | base64 -d); then
     echo "$repo: NOT MERGED could not read the caller on ci/gates pr=$pr"; continue
   fi
   names='"gates / secrets","gates / audit"'
   count=2
-  if printf '%s\n' "$caller" | grep -qiE '^[[:space:]]*strict:[[:space:]]*true'; then
+  if printf '%s\n' "$caller" | grep -qiE '^[[:space:]]*strict:[[:space:]]*true[[:space:]]*(#.*)?$'; then
     names="$names,\"gates / quality\""
     count=3
+  elif printf '%s\n' "$caller" | grep -v '^[[:space:]]*#' | grep -viE '^[[:space:]]*strict:[[:space:]]*false[[:space:]]*(#.*)?$' | grep -qi 'strict'; then
+    # Any other spelling (inline map, quoted key) could be strict: refuse rather than guess.
+    echo "$repo: NOT MERGED caller sets strict in a form this script does not read pr=$pr"; continue
   fi
   # Wait until every required check has reported and none is pending. Quality can run 20 min; wait up to 25.
   for i in $(seq 1 100); do
@@ -30,7 +36,7 @@ for repo in "$@"; do
   if [ "$st" != "$want" ] || [ "$files" != ".github/workflows/gates.yml" ]; then
     echo "$repo: NOT MERGED required=$st files=$files quality=$q pr=$pr"; continue
   fi
-  if ! gh pr merge "$pr" -R "$R" --squash --delete-branch >/dev/null 2>&1; then
+  if ! gh pr merge "$pr" -R "$R" --squash --delete-branch --match-head-commit "$head" >/dev/null 2>&1; then
     echo "$repo: NOT MERGED gh pr merge failed pr=$pr"; continue
   fi
   def=$(gh api "repos/$R" --jq .default_branch)
